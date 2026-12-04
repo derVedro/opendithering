@@ -1,18 +1,20 @@
 {
   "name": "opendithering",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "E-paper image dithering tool for GitHub Pages",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "bench": "tsx scripts/benchmark.ts"
+    "bench": "tsx scripts/benchmark.ts",
+    "dither": "tsx scripts/opendither.ts"
   },
   "devDependencies": {
     "@types/pako": "^2.0.4",
     "@types/pngjs": "^6.0.5",
     "@types/web-bluetooth": "^0.0.21",
+    "jpeg-js": "^0.4.4",
     "pngjs": "^7.0.0",
     "tsx": "^4.23.15",
     "typescript": "^5.4.0",
