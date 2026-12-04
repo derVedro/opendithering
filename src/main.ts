@@ -2307,3 +2307,35 @@ applyPresetPpi(presetSelect.value)
   })
 }
 setDimsEditable(false)
+
+// ── Config export ──────────────────────────────────────────────────────────
+// The panel's Config ↓ button and the CLI read the real state here, not the DOM:
+// sliders hold scaled integers (saturation 1.3 lives as slider value 130).
+function currentConfig() {
+  return {
+    opendithering: 1,
+    savedAt: new Date().toISOString(),
+    display: {
+      presetId: presetSelect.value,
+      width: displayWidth,
+      height: displayHeight,
+      paletteGroupId,
+      calibrationVariantId,
+      resizeMode,
+      orientation: orientationMode,
+      rotation: parseInt(bleRotation.value) || 0,
+    },
+    preset: settingsMatchPreset(settings, PRESETS[activePreset]) ? activePreset : 'custom',
+    settings: { ...settings, hueSatBands: [...settings.hueSatBands] },
+    dbs: {
+      maxPasses: dbsMaxPasses,
+      viewingDistanceCm: dbsViewingDistanceCm,
+      ppi: dbsPpi,
+      highlightLift: dbsHighlightLift,
+      liftTolerance: dbsLiftTolerance,
+      useMixing: dbsUseMixing,
+    },
+    export: { format: downloadFormat },
+  }
+}
+;(window as unknown as { __odCurrentConfig: () => ReturnType<typeof currentConfig> }).__odCurrentConfig = currentConfig

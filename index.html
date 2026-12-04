@@ -7,6 +7,605 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="stylesheet" href="/src/style.css" />
 </head>
+<script>
+/* OD+ UI pack — foldable sections, thumbnail delete, config export.
+   Classic inline script: Vite leaves it untouched in dev and build. */
+(function () {
+  'use strict';
+  if (window.__odPlus) window.__odPlus.destroy();
+
+  var LS_FOLDS = 'odplus.folds.v1', LS_MANUAL = 'odplus.manual.v1', LS_GAP = 'odplus.gap.v1';
+  var collapsed = new Set(), manual = new Set(), deleted = new Set();
+  try { JSON.parse(localStorage.getItem(LS_FOLDS) || '[]').forEach(function (k) { collapsed.add(k); }); } catch (e) {}
+  try { JSON.parse(localStorage.getItem(LS_MANUAL) || '[]').forEach(function (k) { manual.add(k); }); } catch (e) {}
+  var gapPx = 2;
+  try { var g = parseInt(localStorage.getItem(LS_GAP), 10); if (!isNaN(g)) gapPx = Math.min(16, Math.max(0, g)); } catch (e) {}
+
+  var idOf = new WeakMap(), origMargins = new WeakMap(), origGapOf = new WeakMap();
+  var applying = false, suppressUntil = 0, debounce = 0, toastTimer = 0, safety = 0, observer = null;
+
+  var CSS = ''
+    + ':root{--od-red:#c8372d;--od-ink:#16130f;--od-paper:#f5f0e6}'
+    + '.od-fold-hidden{display:none!important}'
+    + '[data-od-header]{cursor:pointer;user-select:none;border-radius:6px;transition:background .15s}'
+    + '[data-od-header]:hover{background:color-mix(in srgb,currentColor 10%,transparent)}'
+    + '[data-od-header]:focus-visible{outline:2px solid var(--od-red);outline-offset:2px}'
+    + '[data-od-header][aria-expanded="false"]{padding-top:2px!important;padding-bottom:2px!important;min-height:0!important;line-height:1.25!important}'
+    + '.od-compact{padding-top:0!important;padding-bottom:0!important;row-gap:0!important;min-height:0!important}'
+    + '.od-chevron{display:inline-block;width:7px;height:7px;margin-left:8px;vertical-align:middle;border-right:2px solid currentColor;border-bottom:2px solid currentColor;opacity:.65;transform:rotate(45deg) translateY(-1px);transition:transform .18s ease}'
+    + '[data-od-header][aria-expanded="false"] .od-chevron{transform:rotate(-45deg)}'
+    + '.od-toolbar{position:sticky;bottom:0;z-index:20;display:flex;flex-direction:column;align-items:center;margin-top:4px;background:transparent}'
+    + '.od-bar-toggle{width:46px;height:13px;border-radius:7px 7px 0 0;border:1px solid color-mix(in srgb,currentColor 22%,transparent);border-bottom:0;background:color-mix(in srgb,currentColor 9%,transparent);font:600 8px/1 system-ui;display:flex;align-items:center;justify-content:center;cursor:pointer;opacity:.35;transition:opacity .15s;padding:0;color:inherit}'
+    + '.od-bar-toggle:hover,.od-toolbar:hover .od-bar-toggle{opacity:.9}'
+    + '.od-bar-body{display:none;width:100%;align-items:center;gap:6px;padding:7px 8px;border-top:1px solid color-mix(in srgb,currentColor 16%,transparent);box-shadow:0 -6px 16px rgb(0 0 0/.25)}'
+    + '.od-toolbar.od-open .od-bar-body,.od-toolbar:hover .od-bar-body{display:flex}'
+    + '.od-bar-body button{flex:1;font:600 9px/1 system-ui;letter-spacing:.03em;text-transform:uppercase;padding:6px 5px;border-radius:6px;border:1px solid color-mix(in srgb,currentColor 24%,transparent);background:color-mix(in srgb,currentColor 6%,transparent);color:inherit;cursor:pointer;transition:all .15s;white-space:nowrap}'
+    + '.od-bar-body button:hover{border-color:var(--od-red);color:var(--od-red);background:color-mix(in srgb,var(--od-red) 10%,transparent)}'
+    + '.od-gap{position:relative;display:flex;flex-direction:column;align-items:center;gap:1px;flex:0 0 auto;padding:0;border:0;opacity:.2;transition:opacity .18s ease}'
+    + '.od-gap:hover,.od-gap:focus-within{opacity:1}'
+    + '.od-toolbar .od-gap button{flex:0 0 auto;width:16px;height:10px;padding:0;border:0;border-radius:3px;background:transparent;color:color-mix(in srgb,currentColor 60%,transparent);font:600 10px/1 system-ui;letter-spacing:0;display:flex;align-items:center;justify-content:center}'
+    + '.od-toolbar .od-gap button:hover:not(:disabled){background:color-mix(in srgb,currentColor 14%,transparent);color:inherit;border:0}'
+    + '.od-toolbar .od-gap button:disabled{opacity:.25;cursor:default}'
+    + '.od-gap span{position:absolute;right:100%;top:50%;transform:translateY(-50%);margin-right:6px;font:600 9px/1 system-ui;font-variant-numeric:tabular-nums;opacity:0;transition:opacity .18s ease;pointer-events:none;white-space:nowrap;color:color-mix(in srgb,currentColor 70%,transparent)}'
+    + '.od-gap:hover span,.od-gap:focus-within span{opacity:1}'
+    + '@media (hover:none){.od-gap{opacity:.55}}'
+    + '.od-thumbwrap{display:inline-block;position:relative;line-height:0}'
+    + '.od-del{position:absolute;top:3px;right:3px;width:18px;height:18px;padding:0;border-radius:50%;border:1px solid color-mix(in srgb,var(--od-paper) 35%,transparent);background:color-mix(in srgb,var(--od-ink) 78%,transparent);color:var(--od-paper);font:600 11px/1 system-ui;display:flex;align-items:center;justify-content:center;cursor:pointer;opacity:0;transform:scale(.8);transition:opacity .15s,transform .15s,background .15s;z-index:5}'
+    + '[data-od-tile]:hover .od-del,[data-od-tile]:focus-within .od-del,.od-del:focus-visible{opacity:1;transform:scale(1)}'
+    + '.od-del:hover{background:var(--od-red);border-color:var(--od-red);transform:scale(1.08)}'
+    + '@media (hover:none){.od-del{opacity:1;transform:none}}'
+    + '.od-toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%) translateY(8px);z-index:9999;display:flex;align-items:center;gap:12px;background:var(--od-ink);color:var(--od-paper);padding:10px 14px;border-radius:10px;border:1px solid color-mix(in srgb,var(--od-paper) 18%,transparent);box-shadow:0 8px 28px rgb(0 0 0/.35);font:500 13px/1.3 system-ui;opacity:0;transition:opacity .2s,transform .2s;max-width:min(92vw,520px)}'
+    + '.od-toast.od-show{opacity:1;transform:translateX(-50%) translateY(0)}'
+    + '.od-toast button{background:transparent;border:0;color:#ff6b5e;font:700 12px/1 system-ui;text-transform:uppercase;letter-spacing:.05em;cursor:pointer;padding:4px}'
+    + '.od-toast button:hover{text-decoration:underline}'
+    + '.od-bar-body button:focus-visible,.od-toast button:focus-visible,.od-del:focus-visible,.od-bar-toggle:focus-visible{outline:2px solid var(--od-red);outline-offset:2px}'
+    + '.od-scroll{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,currentColor 30%,transparent) transparent}'
+    + '.od-scroll::-webkit-scrollbar{width:10px;height:10px}'
+    + '.od-scroll::-webkit-scrollbar-track{background:color-mix(in srgb,currentColor 6%,transparent)}'
+    + '.od-scroll::-webkit-scrollbar-thumb{background:color-mix(in srgb,currentColor 28%,transparent);border-radius:6px;border:2px solid transparent;background-clip:content-box}'
+    + '.od-scroll::-webkit-scrollbar-thumb:hover{background:var(--od-red);border:2px solid transparent;background-clip:content-box}'
+    + '@media (prefers-reduced-motion:reduce){.od-del,.od-chevron,.od-toast,.od-bar-body button,.od-bar-toggle,.od-gap,.od-gap span,[data-od-header]{transition:none!important}}';
+
+  var TOOLBAR_HTML = '<button type="button" class="od-bar-toggle" data-od-bartoggle aria-label="Toggle panel tools" aria-expanded="false">&#9652;</button>'
+    + '<div class="od-bar-body">'
+    + '<button type="button" data-od-foldtoggle title="Fold / unfold every section">&#9656; Fold all</button>'
+    + '<button type="button" data-od-cfgsave title="Download the current settings as config.json">Config &#8595;</button>'
+    + '<div class="od-gap" title="Space between folded sections">'
+    + '<button type="button" data-od-gap-inc aria-label="More space between folded sections">&#43;</button>'
+    + '<span data-od-gap-val>2px</span>'
+    + '<button type="button" data-od-gap-dec aria-label="Less space between folded sections">&#8722;</button>'
+    + '</div>'
+    + '</div>';
+
+  function injectStyle() {
+    var s = document.getElementById('od-plus-css');
+    if (!s) { s = document.createElement('style'); s.id = 'od-plus-css'; document.head.appendChild(s); }
+    s.textContent = CSS;
+  }
+  function persist() {
+    try {
+      localStorage.setItem(LS_FOLDS, JSON.stringify(Array.from(collapsed)));
+      localStorage.setItem(LS_MANUAL, JSON.stringify(Array.from(manual)));
+      localStorage.setItem(LS_GAP, String(gapPx));
+    } catch (e) {}
+  }
+  function norm(s) { return (s || '').replace(/\s+/g, ' ').trim(); }
+  function cls(el) { return String(el.className || ''); }
+  function domOrder(a, b) {
+    return (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1;
+  }
+  function effectiveBg(el) {
+    var n = el;
+    while (n && n instanceof Element) {
+      var bg = getComputedStyle(n).backgroundColor;
+      if (bg && bg !== 'transparent' && !/rgba\([^)]*,\s*0\)$/.test(bg)) return bg;
+      n = n.parentElement;
+    }
+    return 'rgb(22,19,15)';
+  }
+
+  /* ---------- header detection ---------- */
+  function fullText(el) {
+    var before = '';
+    try {
+      var c = getComputedStyle(el, '::before').content;
+      if (c && c !== 'none' && c !== 'normal') before = c.replace(/^["']|["']$/g, '');
+    } catch (e) {}
+    return norm(before + ' ' + (el.textContent || ''));
+  }
+  var NUM = /^(\d+)\s*[.)·:\-–]?\s*([A-Za-z].*)$/;
+  function collectHeaders() {
+    var out = [];
+    document.querySelectorAll('body *').forEach(function (el) {
+      if (el.closest('[data-od-ui]')) return;
+      if (/^(SCRIPT|STYLE|CANVAS|SVG|PATH|TEXTAREA|INPUT|SELECT|BUTTON)$/.test(el.tagName)) return;
+      if (el.querySelector('input,select,textarea,canvas,button')) return;
+      var t = fullText(el);
+      if (!t || t.length > 48) return;
+      var isManual = manual.has(norm(el.textContent || ''));
+      var m = NUM.exec(t);
+      var structural = /^H[1-6]$/.test(el.tagName) || /section|title|head|group/i.test(cls(el));
+      var explicitDot = /^\d+\s*[.)]/.test(norm(el.textContent || ''));
+      if (!isManual && !(m && (structural || explicitDot))) return;
+      out.push(el);
+    });
+    return out.filter(function (el) {
+      return !out.some(function (o) { return o !== el && el.contains(o); });
+    });
+  }
+  function findRoot(headers) {
+    if (!headers.length) return null;
+    if (headers.length === 1) {
+      var p = headers[0].parentElement;
+      return p && p !== document.body ? { root: p, heads: headers } : null;
+    }
+    for (var d = 1; d <= 6; d++) {
+      var groups = new Map();
+      headers.forEach(function (h) {
+        var a = h;
+        for (var i = 0; i < d; i++) { if (a.parentElement) a = a.parentElement; else break; }
+        if (a === document.body || a === document.documentElement) return;
+        if (!groups.has(a)) groups.set(a, []);
+        groups.get(a).push(h);
+      });
+      var bestA = null, bestHs = [];
+      groups.forEach(function (hs, a) { if (hs.length > bestHs.length) { bestA = a; bestHs = hs; } });
+      if (bestA && bestHs.length >= 2) return { root: bestA, heads: bestHs };
+    }
+    return null;
+  }
+
+  /* ---------- folding ---------- */
+  function isBigMedia(el) {
+    if (/^(CANVAS|IMG)$/.test(el.tagName)) return el.clientWidth > 300 && el.clientHeight > 200;
+    return Array.prototype.some.call(el.querySelectorAll('canvas,img'), function (m) {
+      return m.clientWidth > 300 && m.clientHeight > 200;
+    });
+  }
+  function unitOf(H, root) {
+    var n = H;
+    while (n.parentElement && n.parentElement !== root) n = n.parentElement;
+    return n;
+  }
+  function foldTargets(H, root, heads) {
+    var head = H, hText = norm(H.textContent);
+    while (head.parentElement && head.parentElement !== root) {
+      var p = head.parentElement;
+      var others = Array.prototype.filter.call(p.children, function (c) { return c !== head; });
+      var pure = norm(p.textContent) === hText;
+      var rowLike = others.length > 0 && others.length <= 4 && others.every(function (c) {
+        return /^(BUTTON|INPUT|SELECT|SPAN|LABEL|SMALL|I|SVG|PATH)$/.test(c.tagName);
+      });
+      if (!pure && !rowLike) break;
+      head = p;
+    }
+    var parent = head.parentElement;
+    if (!parent) return [];
+    var othersHere = heads.filter(function (h) { return h !== H && parent.contains(h); });
+    var stop = function (e) {
+      return e.hasAttribute('data-od-ui') || isBigMedia(e) || /preview|stage|output/i.test(cls(e));
+    };
+    if (othersHere.length > 0 || (parent === root && heads.length > 1)) {
+      var out = [];
+      for (var el = head.nextElementSibling; el; el = el.nextElementSibling) {
+        if (el.hasAttribute('data-od-ui')) continue;
+        if (heads.some(function (h) { return el === h || el.contains(h); })) break;
+        if (stop(el)) break;
+        out.push(el);
+      }
+      return out;
+    }
+    return Array.prototype.filter.call(parent.children, function (c) {
+      return c !== head && !c.contains(head) && !stop(c) &&
+        !heads.some(function (h) { return h !== H && c.contains(h); });
+    });
+  }
+  function setupHeader(H) {
+    var t = fullText(H), m = NUM.exec(t), key;
+    if (m) key = m[1] + ':' + m[2].split(/\s+/)[0].toLowerCase().replace(/[^a-z0-9]/g, '');
+    else key = 'm:' + norm(H.textContent).slice(0, 32).toLowerCase();
+    H.dataset.odKey = key;
+    H.setAttribute('data-od-header', '1');
+    H.setAttribute('role', 'button');
+    H.setAttribute('tabindex', '0');
+    H.setAttribute('title', 'Click to fold / unfold');
+    if (!H.querySelector(':scope > .od-chevron')) {
+      var c = document.createElement('span');
+      c.className = 'od-chevron'; c.setAttribute('aria-hidden', 'true');
+      H.appendChild(c);
+    }
+  }
+  function claim(el, hide) {
+    if (hide) {
+      if (el.dataset.odFolded !== '1' && !el.hidden && el.style.display !== 'none') el.dataset.odFolded = '1';
+      if (el.dataset.odFolded === '1') el.classList.add('od-fold-hidden');
+    } else if (el.dataset.odFolded === '1') {
+      el.classList.remove('od-fold-hidden');
+      el.removeAttribute('data-od-folded');
+    }
+  }
+  function applyFold(H, root, heads) {
+    var isC = collapsed.has(H.dataset.odKey || '');
+    H.setAttribute('aria-expanded', String(!isC));
+    foldTargets(H, root, heads).forEach(function (el) { claim(el, isC); });
+    var unit = unitOf(H, root);
+    unit.classList.toggle('od-compact', isC);
+    var wrap = H.parentElement;
+    if (wrap && wrap !== root && wrap !== unit) wrap.classList.toggle('od-compact', isC);
+  }
+
+  /* ---------- spacing: positive margins only ---------- */
+  function appMargins(el) {
+    if (!origMargins.has(el)) {
+      var cs = getComputedStyle(el);
+      origMargins.set(el, { t: parseFloat(cs.marginTop) || 0, b: parseFloat(cs.marginBottom) || 0 });
+    }
+    return origMargins.get(el);
+  }
+  function containerInfo(root) {
+    if (!origGapOf.has(root)) {
+      var cs = getComputedStyle(root);
+      origGapOf.set(root, {
+        gap: parseFloat(cs.rowGap) || 0,
+        flex: /flex|grid/.test(cs.display),
+        raw: root.style.rowGap || ''
+      });
+    }
+    return origGapOf.get(root);
+  }
+  function clearSpacing(root) {
+    root.querySelectorAll('[data-od-spaced]').forEach(function (el) {
+      el.style.marginTop = ''; el.style.marginBottom = ''; el.removeAttribute('data-od-spaced');
+    });
+  }
+  function space(root, heads) {
+    var info = containerInfo(root);
+    clearSpacing(root);
+    var units = [], keys = new Map();
+    heads.forEach(function (h) {
+      var u = unitOf(h, root);
+      if (!keys.has(u)) { keys.set(u, h.dataset.odKey || ''); units.push(u); }
+    });
+    units.sort(domOrder);
+
+    var prevCollapsed = false;
+    Array.prototype.forEach.call(root.children, function (c) {
+      if (c.hasAttribute('data-od-ui')) return;
+      if (keys.has(c)) { prevCollapsed = collapsed.has(keys.get(c)); return; }
+      var divider = c.tagName === 'HR' || /divider|separator|spacer|rule/i.test(cls(c)) ||
+        (c.offsetHeight <= 3 && !norm(c.textContent) && !c.querySelector('img,canvas,input,button'));
+      if (divider) claim(c, prevCollapsed);
+    });
+
+    if (!units.some(function (u) { return collapsed.has(keys.get(u)); })) {
+      root.style.rowGap = info.raw;
+      return;
+    }
+    var restore = Math.max(0, info.gap - gapPx);
+    if (info.flex) root.style.rowGap = gapPx + 'px';
+
+    units.forEach(function (u, i) {
+      var m = appMargins(u);
+      var isC = collapsed.has(keys.get(u));
+      var top = i === 0 ? m.t : (isC ? (info.flex ? 0 : gapPx) : m.t + (info.flex ? restore : 0));
+      u.style.marginTop = top + 'px';
+      u.style.marginBottom = (isC ? 0 : m.b) + 'px';
+      u.setAttribute('data-od-spaced', '1');
+    });
+
+    heads.forEach(function (h) {
+      if (collapsed.has(h.dataset.odKey || '')) return;
+      if (unitOf(h, root) !== h) return;
+      var body = foldTargets(h, root, heads).filter(function (el) {
+        return !el.classList.contains('od-fold-hidden') && !el.hasAttribute('data-od-ui');
+      });
+      if (!body.length) return;
+      var b = body[0], bm = appMargins(b);
+      b.style.marginTop = (bm.t + (info.flex ? restore : 0)) + 'px';
+      b.setAttribute('data-od-spaced', '1');
+    });
+  }
+
+  /* ---------- config export (reads main.ts state) ---------- */
+  function download(name, text) {
+    var blob = new Blob([text], { type: 'application/json' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url; a.download = name; a.setAttribute('data-od-ui', '1');
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+  }
+  function saveConfig() {
+    var get = window.__odCurrentConfig;
+    if (typeof get !== 'function') {
+      showToast('Config export needs the currentConfig() hook in main.ts');
+      return;
+    }
+    var cfg = get();
+    download('opendither-config.json', JSON.stringify(cfg, null, 2));
+    showToast('Config saved \u00b7 ' + (cfg.settings ? cfg.settings.ditherAlgorithm : ''));
+  }
+
+  /* ---------- toolbar ---------- */
+  function allCollapsed() {
+    var hs = document.querySelectorAll('[data-od-header]');
+    if (!hs.length) return false;
+    return Array.prototype.every.call(hs, function (h) { return collapsed.has(h.dataset.odKey || ''); });
+  }
+  function syncBar(bar) {
+    var t = bar.querySelector('[data-od-bartoggle]');
+    var open = bar.classList.contains('od-open');
+    t.setAttribute('aria-expanded', String(open));
+    t.innerHTML = open ? '&#9662;' : '&#9652;';
+    t.setAttribute('aria-label', open ? 'Hide panel tools' : 'Show panel tools');
+    bar.querySelector('[data-od-foldtoggle]').innerHTML = allCollapsed() ? '&#9662; Unfold all' : '&#9656; Fold all';
+    bar.querySelector('[data-od-gap-val]').textContent = gapPx + 'px';
+    bar.querySelector('[data-od-gap-dec]').disabled = gapPx <= 0;
+    bar.querySelector('[data-od-gap-inc]').disabled = gapPx >= 16;
+  }
+  function ensureToolbar(root) {
+    var bar = root.querySelector(':scope > .od-toolbar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.className = 'od-toolbar'; bar.setAttribute('data-od-ui', '1');
+      bar.innerHTML = TOOLBAR_HTML;
+    } else if (!bar.querySelector('[data-od-foldtoggle]') || bar.querySelector('[data-od-cfgload]')) {
+      bar.innerHTML = TOOLBAR_HTML;
+      bar.classList.remove('od-open');
+    }
+    bar.querySelector('.od-bar-body').style.background = effectiveBg(root);
+    syncBar(bar);
+    if (root.lastElementChild !== bar) root.appendChild(bar);
+  }
+
+  /* ---------- thumbnails ---------- */
+  function tileId(tile, media) {
+    var c = idOf.get(tile);
+    if (c) return c;
+    if (media.tagName === 'IMG' && media.src) return media.src;
+    if (media.tagName === 'CANVAS') { try { return media.toDataURL('image/png'); } catch (e) {} }
+    return 'idx:' + norm(tile.textContent) + ':' + tile.clientWidth + 'x' + tile.clientHeight;
+  }
+  function scanScope(boxes) {
+    var seen = new Set();
+    boxes.forEach(function (box) {
+      box.querySelectorAll('img,canvas').forEach(function (media) {
+        if (seen.has(media)) return;
+        seen.add(media);
+        if (media.closest('[data-od-ui]')) return;
+        if (media.closest('[class*="hist" i],[class*="curve" i],[class*="chart" i],[class*="swatch" i],[class*="palette" i],[class*="preview" i]')) return;
+        var w = media.clientWidth, h = media.clientHeight;
+        if (w > 240 || h > 240 || w < 8 || h < 8) return;
+        if (media.tagName === 'CANVAS' && w > h * 2.6) return;
+        var tile = media.parentElement;
+        if (!tile) return;
+        if (tile.querySelectorAll('img,canvas').length > 1) {
+          var wrap = tile;
+          if (!wrap.hasAttribute('data-od-wrap')) {
+            wrap = document.createElement('span');
+            wrap.setAttribute('data-od-wrap', '1');
+            wrap.className = 'od-thumbwrap';
+            tile.insertBefore(wrap, media);
+            wrap.appendChild(media);
+          }
+          tile = wrap;
+        }
+        tile.setAttribute('data-od-tile', '1');
+        if (getComputedStyle(tile).position === 'static') tile.style.position = 'relative';
+        var id = tileId(tile, media);
+        idOf.set(tile, id);
+        if (deleted.has(id)) { tile.setAttribute('data-od-removed', '1'); tile.remove(); return; }
+        if (!tile.querySelector(':scope > .od-del')) {
+          var b = document.createElement('button');
+          b.type = 'button'; b.className = 'od-del'; b.textContent = '\u00d7';
+          b.setAttribute('aria-label', 'Remove ' + (media.getAttribute('alt') || tile.getAttribute('title') || 'image'));
+          b.title = 'Remove image';
+          tile.appendChild(b);
+        }
+        if (tile.parentElement) tile.parentElement.classList.add('od-scroll');
+      });
+    });
+  }
+  function scanThumbs(root, heads) {
+    var sec1 = heads.find(function (h) { return /^1:/.test(h.dataset.odKey || ''); });
+    if (sec1) scanScope(foldTargets(sec1, root, heads));
+    scanScope([root]);
+  }
+  function isActiveTile(tile) {
+    var c = cls(tile) + ' ' + (tile.parentElement ? cls(tile.parentElement) : '');
+    return /(^|[\s_-])(active|selected|current)([\s_-]|$)/i.test(c) ||
+      tile.getAttribute('aria-selected') === 'true' || tile.hasAttribute('data-active');
+  }
+
+  /* ---------- toast ---------- */
+  function hideToast() { var t = document.getElementById('od-toast'); if (t) t.classList.remove('od-show'); }
+  function showToast(msg, action) {
+    var t = document.getElementById('od-toast');
+    if (!t) {
+      t = document.createElement('div');
+      t.id = 'od-toast'; t.className = 'od-toast';
+      t.setAttribute('data-od-ui', '1'); t.setAttribute('role', 'status');
+      document.body.appendChild(t);
+    }
+    t.textContent = '';
+    var span = document.createElement('span'); span.textContent = msg;
+    t.appendChild(span);
+    if (action) {
+      var b = document.createElement('button'); b.type = 'button'; b.textContent = 'Undo';
+      b.addEventListener('click', function () { hideToast(); action(); });
+      t.appendChild(b);
+    }
+    var x = document.createElement('button'); x.type = 'button'; x.textContent = '\u2715';
+    x.setAttribute('aria-label', 'Dismiss');
+    x.addEventListener('click', hideToast);
+    t.appendChild(x);
+    requestAnimationFrame(function () { t.classList.add('od-show'); });
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(hideToast, 6000);
+  }
+  function removeTile(btn) {
+    var tile = btn.parentElement;
+    if (!tile) return;
+    var parent = tile.parentElement;
+    if (!parent) return;
+    var media = tile.querySelector('img,canvas');
+    var id = idOf.get(tile) || (media ? tileId(tile, media) : '');
+    if (!id) return;
+    var next = tile.nextElementSibling, wasActive = isActiveTile(tile);
+    deleted.add(id);
+    tile.setAttribute('data-od-removed', '1');
+    tile.remove();
+    suppressUntil = performance.now() + 120;
+    if (wasActive) {
+      var tiles = Array.prototype.filter.call(parent.children, function (c) { return c.hasAttribute('data-od-tile'); });
+      var pick = (next && next.hasAttribute && next.hasAttribute('data-od-tile')) ? next : tiles[0];
+      if (pick) (pick.querySelector('img,canvas') || pick).click();
+    }
+    showToast('Image removed', function () {
+      deleted.delete(id);
+      tile.removeAttribute('data-od-removed');
+      if (parent.isConnected) parent.insertBefore(tile, next && next.isConnected ? next : null);
+      if (wasActive) (tile.querySelector('img,canvas') || tile).click();
+      refresh();
+    });
+  }
+
+  /* ---------- core ---------- */
+  function refresh() {
+    if (applying) return;
+    applying = true;
+    try {
+      injectStyle();
+      var found = findRoot(collectHeaders());
+      if (found) {
+        found.root.classList.add('od-scroll');
+        ensureToolbar(found.root);
+        found.heads.forEach(setupHeader);
+        found.heads.forEach(function (h) { applyFold(h, found.root, found.heads); });
+        space(found.root, found.heads);
+        scanThumbs(found.root, found.heads);
+        var bar = found.root.querySelector(':scope > .od-toolbar');
+        if (bar) syncBar(bar);
+      }
+    } finally {
+      applying = false;
+      suppressUntil = Math.max(suppressUntil, performance.now() + 120);
+    }
+  }
+  function schedule() { clearTimeout(debounce); debounce = setTimeout(refresh, 60); }
+  function toggleHeader(H) {
+    var k = H.dataset.odKey || '';
+    if (!k) return;
+    if (collapsed.has(k)) collapsed.delete(k); else collapsed.add(k);
+    persist(); refresh();
+  }
+  function setAll(fold) {
+    document.querySelectorAll('[data-od-header]').forEach(function (h) {
+      var k = h.dataset.odKey || '';
+      if (!k) return;
+      if (fold) collapsed.add(k); else collapsed.delete(k);
+    });
+    persist(); refresh();
+  }
+  function bumpGap(d) {
+    gapPx = Math.min(16, Math.max(0, gapPx + d));
+    persist(); refresh();
+  }
+
+  /* ---------- events ---------- */
+  function onClickCapture(e) {
+    var t = e.target;
+    if (!(t instanceof Element)) return;
+    var del = t.closest('.od-del');
+    if (del) { e.preventDefault(); e.stopPropagation(); removeTile(del); return; }
+    if (e.altKey && !t.closest('[data-od-header]') && !t.closest('[data-od-ui]')) {
+      var label = norm(t.textContent || '');
+      if (label && label.length <= 48) {
+        e.preventDefault(); e.stopPropagation();
+        if (manual.has(label)) manual.delete(label); else manual.add(label);
+        persist(); refresh();
+        showToast(manual.has(label) ? 'Marked as foldable: ' + label : 'Unmarked: ' + label, function () {
+          if (manual.has(label)) manual.delete(label); else manual.add(label);
+          persist(); refresh();
+        });
+      }
+    }
+  }
+  function onClickBubble(e) {
+    var t = e.target;
+    if (!(t instanceof Element)) return;
+    if (t.closest('[data-od-bartoggle]')) {
+      var bar = t.closest('.od-toolbar');
+      if (bar) { bar.classList.toggle('od-open'); syncBar(bar); }
+      return;
+    }
+    if (t.closest('[data-od-foldtoggle]')) { setAll(!allCollapsed()); return; }
+    if (t.closest('[data-od-cfgsave]')) { saveConfig(); return; }
+    if (t.closest('[data-od-gap-dec]')) { bumpGap(-1); return; }
+    if (t.closest('[data-od-gap-inc]')) { bumpGap(1); return; }
+    var h = t.closest('[data-od-header]');
+    if (!h) return;
+    var inner = t.closest('button,input,select,a,textarea');
+    if (inner && inner !== h) return;
+    toggleHeader(h);
+  }
+  function onKey(e) {
+    var t = e.target;
+    if (!(t instanceof HTMLElement)) return;
+    if ((e.key === 'Enter' || e.key === ' ') && t.hasAttribute('data-od-header')) {
+      e.preventDefault(); toggleHeader(t);
+    }
+  }
+  function onResize() { schedule(); }
+
+  function boot() {
+    document.addEventListener('click', onClickCapture, true);
+    document.addEventListener('click', onClickBubble);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onResize);
+    observer = new MutationObserver(function (muts) {
+      if (applying || performance.now() < suppressUntil) return;
+      var relevant = muts.some(function (m) {
+        return Array.prototype.concat.call([], Array.from(m.addedNodes), Array.from(m.removedNodes)).some(function (n) {
+          return n instanceof Element && !n.closest('[data-od-ui]') && !n.hasAttribute('data-od-removed') &&
+            !n.hasAttribute('data-od-wrap') && !n.classList.contains('od-del') && !n.classList.contains('od-chevron');
+        });
+      });
+      if (relevant) schedule();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    safety = setInterval(schedule, 1500);
+    refresh();
+  }
+
+  window.__odPlus = {
+    destroy: function () {
+      document.removeEventListener('click', onClickCapture, true);
+      document.removeEventListener('click', onClickBubble);
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onResize);
+      if (observer) observer.disconnect();
+      clearInterval(safety); clearTimeout(debounce); clearTimeout(toastTimer);
+      document.querySelectorAll('[data-od-spaced]').forEach(function (el) {
+        el.style.marginTop = ''; el.style.marginBottom = ''; el.removeAttribute('data-od-spaced');
+      });
+      document.querySelectorAll('.od-toolbar').forEach(function (tb) {
+        var r = tb.parentElement;
+        if (r && origGapOf.has(r)) r.style.rowGap = origGapOf.get(r).raw;
+        tb.remove();
+      });
+      document.querySelectorAll('.od-compact').forEach(function (el) { el.classList.remove('od-compact'); });
+      document.querySelectorAll('.od-fold-hidden').forEach(function (el) {
+        el.classList.remove('od-fold-hidden'); el.removeAttribute('data-od-folded');
+      });
+      var t = document.getElementById('od-toast'); if (t) t.remove();
+    }
+  };
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });
+  else boot();
+})();
+</script>
 <body>
   <header>
     <h1>OpenDithering</h1>
